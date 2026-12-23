@@ -1,197 +1,180 @@
-# Introduction
+# Forecasting day-ahead electricity prices in Great Britain
 
-Electricity differs from many financial and commodity assets because large-scale storage remains expensive, requiring supply and demand to be balanced continuously. In the UK day-ahead market, hourly electricity prices are determined through auctions that incorporate expected generation, demand, and transmission constraints. In Great Britain, this balance is overseen by the National Energy System Operator (NESO), which manages the grid through a combination of forward markets and a real-time Balancing Mechanism. A key feature of the UK energy market is the day-ahead auction, which is facilitated by two exchanges: EPEX SPOT and Nord Pool's N2EX. The auctions operate such that all successful buyers and sellers receive the same clearing price, despite the large difference in cost to produce electricity between renewable and non-renewable methods. The price is determined by the most expensive energy producer to be accepted for that period; this is called the marginal price. The spot prices today were, therefore, set in yesterday's auctions. Both producers and suppliers commit to their positions a day ahead. 
+How much can a time-series model improve on repeating the previous day's electricity prices? In the day-ahead market, producers and large consumers can use price forecasts to plan when to generate or use electricity. Changes in demand, wind and solar output can make yesterday's prices a poor guide, especially during price spikes.
 
-Accurately forecasting the energy spot price is, therefore, of interest to both energy producers and users. Producers could increase supply if energy prices rise to a sufficient amount, or equally reduce supply when the spot price is too low. Similarly, large-scale energy users could shift intense energy usage to periods of lower prices. In recent years, forecasting energy spot prices has grown considerably more challenging, as the UK's renewable energy production has increased drastically. The weather-dependent nature of renewable production means that energy production can drop or spike unexpectedly, causing a spike in spot-price. Unexpectedly high renewable output can cause prices to drop, and even go negative; similarly, unexpected drops in renewable output can cause prices to spike as more expensive gas and coal are required to cover the shortfall. 
+This analysis compares eight forecasts from the seasonal ARIMA, vector autoregression (VAR) and GARCH families with a previous-day baseline. Each forecast covers all 24 hours of one UTC day.
 
-In this post, we investigate a range of time-series modelling techniques to be able to predict the energy spot-price and compare them based on their predictive performance.
+In September 2020, **sARIMAt had the lowest mean absolute error (MAE)** and **sARIMA had the lowest root mean squared error (RMSE)**. Both reduced MAE by about 20% and RMSE by about 23% relative to the baseline. [Table 2](#day-ahead-forecast-accuracy) compares all nine forecasts.
 
-# The Data
+## Data
 
-## Data source
+The [data preparation notebook](Data%20Preparation/data_processing.ipynb) extracts Great Britain’s hourly series from the [Kaggle electricity dataset](https://www.kaggle.com/datasets/eugeniyosetrov/load-wind-and-solar-prices-in-hourly-resolution). [Open Power System Data](https://github.com/Open-Power-System-Data/time_series/blob/master/main.ipynb) describes the underlying data collection. The [original GB extract](Data/gb_energy_data.csv) contains 50,401 hourly timestamps from 31 December 2014 at 23:00 through 30 September 2020 at 23:00 UTC.
 
-The data is sourced from Transmission System Operators and power exchanges, and is available through [kaggle](https://www.kaggle.com/datasets/eugeniyosetrov/load-wind-and-solar-prices-in-hourly-resolution). A detailed description of collection methods and data structure is given on a related [GitHub page](https://github.com/Open-Power-System-Data/time_series/blob/master/main.ipynb). The dataset is large and contains spot prices and explanatory variables for many regions within Europe. The modelling here is limited to data within Great Britain, and the explanatory variables are reduced to those believed to be most important: solar generation, wind generation, and forecasted energy use. 
+Prices vary by hour and day of the week. Figure 2 shows a morning peak on weekdays and a higher peak in the early evening. The correlation between observed prices 24 hours apart is 0.677, which motivates using the same hour on the previous day as a benchmark. The largest recorded price was £999/MWh at 18:00 UTC on 15 September 2016. The minimum was −£38.80/MWh at 14:00 UTC on 23 May 2020.
 
-## Features of the data
+![Full price history and September 2020 detail](static/spot_price_data.png)
 
-Upon inspection of the data, there appears to be little overall trend in energy spot price over the five year period, with a relatively flat long-term mean, see Figure 1. However, there are significant price spikes increasing or decreasing the price outside of its usual range. Most notably in late 2017, when a combination of low wind output and low gas supply caused prices to spike several times their usual value. A strong seasonal pattern can also be seen in the data between days, with a high correlation for energy prices collected at the same time of day, see Figure 1. Prices on the weekend appear to differ from their weekday counterparts but maintain a similar overall trend.
+**Figure 1.** Hourly day-ahead prices over the full period (top) and the validation month (bottom). The shaded bands mark Saturdays in purple and Sundays in pink.
 
-## Missing values
+![Mean hourly price by day of the week](static/energy_price_by_day.png)
 
-The dataset contains some missing values, but the degree of missingness is relatively low, with between 41 and 121 missing values per variable in a dataset of over 50,000 observations. The missing values are therefore not of concern regarding data quality but should be filled to make model fitting easier and more consistent across modelling techniques and Python packages, some of which do not natively handle missing values. To estimate the missing values for each variable a Kalman filter is used to extract the smoothed estimates. The filter is fitted independently for each variable, and the missing values are replaced by their estimates. The `filled` data is used for all model fitting throughout this investigation, but the estimated values are omitted when calculating model comparison statistics, such as mean squared error.
+**Figure 2.** Mean price by UTC hour and day of the week across the dataset.
 
-<img src="/static/spot_price_data.png" alt="Raw data">
+### Missing values and price transformation
 
-|Figure 1: **Spot Price Data**. (Top): The hourly-spot price for the training dataset. (Bottom): The hourly spot-price for the validation dataset, the final month of data. The coloured bands highlight weeked spot-prices, purple showing Saturday and pink Sunday. |
-|:---:|
+The models use $Y_t = \log(1 + P_t)$, where $P_t$ is the hourly price in £/MWh. The original extract has 111 missing prices, 55 missing solar generation values, 41 missing wind generation values and 121 missing load forecasts. A further 64 prices are below −1, so they have no real-valued `log1p` transform. This leaves 175 gaps in the transformed price series.
 
-<img src="/static/energy_price_by_day.png" alt="By day price">
+The [imputation notebook](Data%20Preparation/data_filling_missing_values.ipynb) fits separate seasonal ARIMA models with `SARIMAX` and fills gaps with fitted values. The forecasting models use the [prepared data](Data/gb_energy_data_filled.csv). The imputation models were estimated on the full series before the split, so validation data could influence the fitted imputation parameters. The forecast comparison uses only original observations as targets.
 
-|Figure 2: **Average Spot Price is Correlated Between Days**. The mean spot price at each hour, separated by day of the week, calculated from the whole dataset. Each colour corresponds to a different day of the week. |
-|:---:|
+## Methods
 
-# Methods
+Training ends on 31 August 2020. The validation period covers the 30 days of September 2020. The seasonal ARIMA and GARCH notebooks refit each day using data through the preceding day. Their start and end dates are 730 days apart and both endpoints are included, giving **731 days** per window. The [VAR and VARX models](#var-and-varx) use 730 days per window.
 
-Three model categories are compared, each one is considered with and without the use of explanatory (exogenous) variables, and their predictive performance is compared using a sliding window prediction. The energy spot-price is set in 24 hour chucks, that is, the hourly spot prices for tomorrow, for example, are set today. Making predictions 24 hours ahead replicates the real-world need for predicting hourly spot-prices the day before. The dataset is split into two subsets: training and validation, with the final month's worth of data being used to validate and compare model predictions. A sliding window is used to make predictions, reflecting the necessity to forecast the next day's energy prices. For each model, the window used spans two years (assumed to be 730 days). Although not shown here, fitting the model on the log-scale provides a better fit to the data and is consistent with other works modelling energy prices, and so all models considered here are on the log-scale. All scripts related to the work presented here can be found in the GitHub [repository](https://github.com/jordanbchilds/Time-Series-Analysis-of-Spot-Price).
+### Naive forecast
 
-For the models described here, the response variable, $Y_t$, denotes the log spot-price at time $t$. The set of observed exogenous variables observed at time $t$ is denoted $\boldsymbol{x}_{t}$. This set contains the wind and solar generation of the previous day, the forecasted energy load, and two dummy variables indicating whether the observation is made on a Saturday or Sunday. The previous days' wind and solar generation must be used as generation at the time of spot-price would not be known. 
+For every hour $t$, the forecast is the observed price 24 hours earlier,
 
-In the remainder of this section, the different models are described, and their implementation is briefly described. A detailed description of each model and its mathematical and statistical underpinnings is not provided here, but a short description is provided. 
+$$
+\widehat{P}_t = P_{t-24}.
+$$
 
-## ARIMA
+For example, the forecast for midnight on 1 September is the price at midnight on 31 August, £30.40/MWh. The actual price was £32.90/MWh. The [baseline notebook](Analysis%20Scripts/naive_prediction.ipynb) shifts the full hourly series before selecting September, so the first day has all 24 forecasts. The baseline requires no fitted parameters.
 
-Auto-Regression Integrated Moving Average (ARIMA) models are ubiquitous within time-series modelling and combine two modelling techniques into a single model. An ARIMA model models the observed value at time $t$ as a linear combination of previously observed values and lags. Crucially, the model assumes that errors are independently distributed with a constant variance (volatility). ARIMA models can also include the effects of seasonality by multiplicatively incorporating a second ARIMA model with a specified seasonal lag. The general form of the model is defined as, 
+### Seasonal ARIMA
+
+The [single-series notebook](Analysis%20Scripts/arima_fitting.ipynb) models the hourly price series with daily seasonality. A seasonal autoregressive integrated moving average model combines lagged values and past innovations after differencing. With optional explanatory variables, the regression with seasonal ARIMA errors takes the form
+
+$$
+\Phi(L^s)\phi(L)(1-L)^d(1-L^s)^D
+\left(Y_t-\boldsymbol{\beta}^{\mathsf T}\boldsymbol{x}_t\right)
+= \Theta(L^s)\theta(L)\epsilon_t.
+$$
+
+Here $L^j Y_t = Y_{t-j}$. The polynomials $\phi$ and $\Phi$ describe ordinary and seasonal autoregressive terms, while $\theta$ and $\Theta$ describe moving-average terms. The differencing orders are $d$ and $D$, and $s$ is the seasonal period. The regression term is omitted for sARIMA.
+
+The notebook uses `auto_arima` to select orders by Akaike information criterion (AIC) on the last 100 training days. It then fits `SARIMAX` and forecasts 24 hourly steps. The saved training summaries report the following orders.
+
+| Model | Ordinary order $(p,d,q)$ | Seasonal order $(P,D,Q,s)$ | Explanatory variables |
+|:--|:--|:--|:--|
+| sARIMA | (1, 1, 2) | (1, 1, 2, 24) | None |
+| sARIMAX | (2, 1, 2) | (0, 0, 1, 24) | Previous day's wind and solar generation, day-ahead load forecast, Saturday and Sunday indicators |
+
+The continuous explanatory variables in sARIMAX and GARCH-ARX use `log1p`. Generation is lagged by 24 hours, while the load forecast and weekend indicators refer to the forecast day.
+
+In Figures 3–6, the blue line is the point forecast and the shading shows the nominal 95% prediction interval. The dashed black line shows the transformed price series. Most panels plot the filled series, including the final hour that is excluded from scoring.
+
+![sARIMA and sARIMAX forecasts](static/arima_predictions.png)
+
+**Figure 3.** September forecasts from sARIMA (top) and sARIMAX (bottom).
+
+### Hour-specific seasonal ARIMA
+
+The [hour-specific notebook](Analysis%20Scripts/arimat_fitting.ipynb) fits 24 separate daily series, one per UTC hour. Each series uses a weekly seasonal period of seven days. Order selection uses the last 730 daily observations for that hour. Each model forecasts one step, and the 24 forecasts together form the next day's price profile.
+
+The **sARIMAXt** label needs care. Order selection uses the explanatory variables, but the subsequent `SARIMAX` calls pass `X` or `x` instead of `exog`. The notebook reports that these arguments were ignored. The saved forecasts therefore reflect different order choices, and cannot establish the benefit of adding regressors to the hour-specific fits.
+
+![Hour-specific sARIMAt and sARIMAXt forecasts](static/arimat_predictions.png)
+
+**Figure 4.** Hour-specific forecasts labelled sARIMAt (top) and sARIMAXt (bottom).
+
+### VAR and VARX
+
+The [VAR notebook](Analysis%20Scripts/varx_fitting.ipynb) groups each day's 24 transformed prices into a vector $\boldsymbol{Y}_d$. A vector autoregression allows every hour to depend on every hour of previous days,
+
+$$
+\boldsymbol{Y}_d = \boldsymbol{c} + \sum_{i=1}^{p} A_i\boldsymbol{Y}_{d-i}
++ B\boldsymbol{x}_d + \boldsymbol{\epsilon}_d.
+$$
+
+Each $A_i$ is a $24 \times 24$ matrix. VAR omits the regression term. VARX uses the previous day's 24 solar and 24 wind generation values on their original scale. The notebook rebuilds the predictor matrix before fitting, dropping the load forecast and weekend indicators. Both fits select eight daily lags by AIC from a search up to 40 lags.
+
+Both models refit on the **730 complete days immediately before each forecast day**. The window advances by one day and includes completed validation days. For example, the forecast for 30 September uses prices through 29 September, with 22–29 September supplying the last eight daily price vectors. VARX aligns the lagged generation inputs to the same window and uses 29 September's generation for the 30 September forecast.
+
+![VAR and VARX forecasts](static/var_predictions.png)
+
+**Figure 5.** Daily vector forecasts from VAR (top) and VARX (bottom).
+
+### GARCH
+
+The [GARCH notebook](Analysis%20Scripts/garch_fitting.ipynb) combines an autoregressive mean with generalised autoregressive conditional heteroskedasticity (GARCH), which allows the conditional variance to change over time. The mean can include the explanatory variables used by sARIMAX. With lag set $\mathcal{L}$ and standard normal innovations $z_t$, the model is
 
 $$
 \begin{aligned}
-    \Phi(L^s)\phi(L)(1-&L)^d(1-L^s)^D Y_t = \Theta(L^s)\theta(L)\epsilon_t + \boldsymbol{b}^T\boldsymbol{x}_t,\\
-    \Phi(L^s) &= 1 - \Phi_1 L^s - \Phi_2 L^{2s} - \dots - \Phi_P L^{Ps}, \\
-    \phi(L) &= 1 - \phi_1 L - \Phi_2 L^{s} - \dots - \Phi_p L^{p}, \\
-    \Theta(L^s) &= 1 + \Theta_1 L^s + \Theta_2 L^{2s} + \dots + \Theta_Q L^{Qs}, \\
-    \theta(L) &= 1 + \theta_1 L + \theta_2 L^{2} + \dots + \theta_q L^{q},
+Y_t &= c + \sum_{j\in\mathcal{L}}\phi_j Y_{t-j}
+       + \boldsymbol{\beta}^{\mathsf T}\boldsymbol{x}_t + \epsilon_t, \\
+\epsilon_t &= \sigma_t z_t, \\
+\sigma_t^2 &= \omega + \sum_{i=1}^{p}\alpha_i\epsilon_{t-i}^2
+                   + \sum_{j=1}^{q}\beta_j\sigma_{t-j}^2.
 \end{aligned}
 $$
 
-where the operator $L$ is known as the lag operator and is defined such that $L^n Y_t = Y_{t-n}$. Here, the effect of exogenous variables is also included. Where $\boldsymbol{x}_t$ refers to an $m$-dimensional vector of observed exogenous variables at time $t$, and $\boldsymbol{b}$ is an $m$-dimensional coefficient vector. 
+The notebook compares candidate orders by training AIC. GARCH-AR uses mean lags 1 and 24 without regressors and variance orders $(p,q)=(4,0)$. GARCH-ARX uses mean lags 1, 2 and 24 with regressors and variance orders $(2,3)$. The shaded bands use the forecast mean plus or minus 1.96 forecast standard deviations.
 
-### Model fitting
+![GARCH-AR and GARCH-ARX forecasts](static/garch_predictions.png)
 
-Here, two versions of the seasonal ARIMA (sARIMA) model are investigated, both with and without the inclusion of exogenous variables. The first models the log spot-price, $Y_t$, as a single time-series. The second models each hour as a separate and independent time-series model, essentially fitting 24 independent sARIMA models to the hourly spot-price data. Henceforth, this model will be referred to as sARIMAt. The strong correlation in hourly price, as seen earlier, suggests that this may be a more practical approach than the former. 
+**Figure 6.** GARCH-AR (top) and GARCH-ARX (bottom). The prediction intervals widen after some large price movements.
 
-For each model, the fitting process follows the same steps. Firstly, the model orders are determined. This is a computationally intensive task and requires models with differing orders to be compared via their model fit. Due to computational constraints, a subset of the training data was used, the final 100 days of the training set. Once the model orders are determined, by comparison of the Akaike information criteria (AIC), model predictions for the validation dataset were made via a sliding window using two years of data to predict the next 24 observations (one day's worth of data). 
+## Results
 
-The seasonal order of the models is not inferred but fixed. During initial inspection of the data, a strong correlation was seen in the hour-specific energy price. As such, a daily seasonality is imposed for the sARIMA models. The hour-specific ARIMAX model will include daily effects within its non-seasonal component, and so a weekly seasonal effect is imposed for this model. Model parameters are inferred via maximum likelihood estimation using the `auto_arima` and `SARIMAX` functions in Python. The `SARIMAX` function is used to make out-of-sample predictions (forecasts). 
+### Training fit
 
-#### Seasonal ARIMA and Seasonal ARIMAX
+**Table 1.** Training log-likelihood, AIC and errors on the `log1p` scale. Log-likelihood and AIC come from the saved notebook summaries. The hour-specific models sum these values across 24 fits. The VAR implementation reports a normalised AIC, and the models use different samples and likelihoods. These AIC values do not support a ranking across families. The naive forecast has no fitted likelihood or AIC.
 
-The general form of the seasonal ARIMAX model is given above, and so a formal definition is not necessary here. The mathematical definition of the seasonal ARIMA is found by removing the exogenous variables from the ARIMAX definition, and, again, a formal definition is omitted.
+| Model | Log-likelihood | AIC | MAE | RMSE |
+|:--|--:|--:|--:|--:|
+| sARIMA | 29,752.65 | −59,491.31 | 0.0776 | 0.1331 |
+| sARIMAX | 24,602.56 | −49,183.13 | ≈0.0869 | ≈0.1475 |
+| sARIMAt | −620.07 | 1,482.13 | 0.1252 | 0.2499 |
+| sARIMAXt | −1,814.51 | 3,825.01 | 0.1275 | 0.2531 |
+| VAR | 45,739.87 | −108.00 | 0.1109 | 0.1692 |
+| VARX | 46,720.87 | −107.83 | 0.1083 | 0.1642 |
+| GARCH-AR | 33,151.18 | −66,286.35 | 0.1049 | 0.2025 |
+| GARCH-ARX | 34,286.81 | −68,543.62 | 0.1011 | 0.1947 |
 
-<img src="/static/arima_predictions.png" alt="ARIMA predictions">
+Three details affect the interpretation of these training errors.
 
-|Figure 3: **sARIMA-type Models Out-of-Sample Prediction**. The expected value (blue line) and 95\% confidence interval (light blue shaded region) for the validation data set, using a two-year sliding window to predict the next 24-hour period under the two sARIMA-type models, which fit seasonal ARIMA models to the log spot-price. The observed log data is shown as a black dashed line. |
-|:---:|
+- **sARIMAX** drops the first 24 hours to construct lagged predictors. The original scoring cell paired the fitted values with observations 24 hours too early. The approximate errors above use the saved summary's rounded coefficients and match observations by timestamp. A separate refit reached its iteration limit and gave MAE 0.0869 and RMSE 0.1476.
+- **VAR and VARX** errors start on the first fitted day, excluding the initial days for which the models have no fitted values.
+- **sARIMAt and sARIMAXt** errors are the saved notebook outputs. The training cells refer to inconsistent variable and column names, and some fits raised convergence warnings. Refitting the saved sARIMAt orders gave slightly different training errors (MAE 0.1254, RMSE 0.2503).
 
-#### Hourly independence seasonal ARIMA
+### Day-ahead forecast accuracy
 
-The hourly-independent model, sARIMAt, differs slightly in its form, where observations made on different hours are assumed to be from an hour-specific seasonal ARIMA model. Let $Y_{t,h}$ be the logged energy spot-price on the $t$-th day and $h$-th hour. It is assumed that each model has the same seasonal effect; however, the orders, $p,d,q,P,D,Q$, are allowed to vary. The model is defined as 
+**Table 2.** Forecast errors for the **719 observed hours** in September 2020. The price at 23:00 UTC on 30 September is missing. All models are scored on the same hours, including sARIMAX, whose original scoring cell included the filled final value.
 
-$$
-\begin{aligned}
-    \Phi^h(L^s)&\phi^h(L)(1-L)^{d_h}(1-L^s)^{D_h} Y_{t,h}= \Theta^h(L^s)\theta^h(L)\epsilon_{t,h}\\
-    \Phi^h(L^s) &= 1 - \Phi_1^h L^s - \Phi_2^h L^{2s} - \dots - \Phi_{P_h}^h L^{P_hs}\\
-    \phi^h(L) &= 1 - \phi_1^h L - \Phi_2^h L^{s} - \dots - \Phi_{p_h}^h L^{p_h}\\
-    \Theta^h(L^s) &= 1+  \Theta_1^h L^s + \Theta_2^h L^{2s} + \dots + \Theta_{Q_h}^h L^{Q_hs}\\
-    \theta^h(L) &= 1 + \theta_1^h L + \theta_2^h L^{2} + \dots + \theta_{q_h}^h L^{q_h}\\
-\end{aligned}
-$$
+| Forecast | MAE | RMSE | MAE reduction | RMSE reduction |
+|:--|--:|--:|--:|--:|
+| **Naive (previous day)** | **0.1699** | **0.2418** | — | — |
+| sARIMA | 0.1361 | **0.1850** | 19.9% | **23.5%** |
+| sARIMAX | 0.1588 | 0.2199 | 6.5% | 9.1% |
+| sARIMAt | **0.1354** | 0.1855 | **20.3%** | 23.3% |
+| sARIMAXt | 0.1490 | 0.2025 | 12.3% | 16.3% |
+| VAR | 0.1429 | 0.1914 | 15.9% | 20.9% |
+| VARX | 0.1521 | 0.1971 | 10.5% | 18.5% |
+| GARCH-AR | 0.1778 | 0.2459 | −4.7% | −1.7% |
+| GARCH-ARX | 0.1747 | 0.2425 | −2.9% | −0.3% |
 
-<img src="/static/arimat_predictions.png" alt="sARIMAt predictions">
+MAE averages absolute errors. RMSE takes the square root of the mean squared error and gives larger misses more weight. Both use `log1p` prices, so the figures are in transformed units. Each reduction is $100 \times (1 - \text{model error}/\text{naive error})$, calculated before rounding. A negative reduction means the previous-day forecast was more accurate.
 
-|Figure 4: **sARIMAt-type Models Out-of-Sample Prediction**. The expected value (blue line) and 95\% confidence interval (light blue shaded region) for the validation data set, using a two-year sliding window to predict the next 24-hour period under the two sARIMAt-type models, which fit independent sARIMA models to hour-specific time-series of log spot-price. The observed log data (spot price) is shown as a black dashed line. |
-|:---:|
+All four seasonal ARIMA forecasts and both VAR forecasts beat the baseline on both measures. VAR ranked third on both MAE and RMSE. Adding lagged generation in VARX increased both errors relative to VAR. The baseline beat both GARCH forecasts.
 
-## VAR
+### Reproduce the forecast comparison
 
-The  sARIMA model presented considers energy prices as a single univariate time-series. However, the process could be viewed in a multivariate context where energy prices over a single day are treated as a random vector. This also reflects the modelling situation of energy spot-prices, where a single 24-hour period is forecasted. Multivariate extensions of the ARIMA model exist; however, these are notoriously difficult to fit due, in part, to the increased number of model parameters, which scales quadratically with the number of lags, compared to linearly in the univariate setting. Much like the univariate case, the vector autoregressive (VAR) model assumes the current state depends on a linear combination of past states up to a defined lag, $p$. Let $\boldsymbol{Y}_{t}$ be a $k$-dimensional vector of log spot-prices for the $t$-th day i.e. $k=24$, the model is defined as
+Run [`naive_prediction.ipynb`](Analysis%20Scripts/naive_prediction.ipynb) from the repository root or the `Analysis Scripts` directory with NumPy and pandas installed. It writes [the 720 previous-day forecasts](Analysis%20Scripts/Predictions/naive_validation_data_predictions.csv) and compares them with the [saved model forecasts](Analysis%20Scripts/Predictions) by UTC timestamp. It also reports a previous-week benchmark separately. No model refitting is required to reproduce Table 2.
 
-$$
-\begin{aligned}
-    \boldsymbol{Y}_t &= \sum_{i=1}^p A_i \boldsymbol{Y}_{t-i} + B^T X_t + \boldsymbol{\epsilon}_t, \\
-	\boldsymbol{\epsilon}_t &\sim \mathcal{N}\left(\boldsymbol{0}, \Sigma\right).
-\end{aligned}
-$$
+### Residual diagnostics
 
-Where $\boldsymbol{\epsilon}_{t}$ are independent and identically distributed multivariate normal random variables with zero-vector mean and covariance matrix $\Sigma$, and $A_i$ are $k\times k$ coefficient matrices. Exogenous variables are also introduced additively, for a $k\times m$ observed data matrix, the $k\times m$ coefficient matrix is denoted $B$. Similar to ARIMA models, the VAR models assume that volatility is constant. The VAR model is fitted to the logged spot-price data both with and without the inclusion of the exogenous variables.
+The sARIMA residuals in Figure 7 have heavier tails than a normal distribution. The GARCH-ARX residuals in Figure 8 lie closer to the reference line through the centre, but both tails still deviate. These plots describe the distribution of training residuals. They cannot establish whether the prediction intervals achieve 95% coverage on future days.
 
-### Model Fit
+![sARIMA residual histogram and normal Q–Q plot](static/sarima_std_residuals.png)
 
-The VAR models are fitted using the `VAR` function from the Python `statsmodels.tsa.api` module. This function also produces the forecasts, which can be seen in Figure 4.
+**Figure 7.** Standardised sARIMA forecast errors and the standard normal density (left), with a normal Q–Q plot of scaled residuals (right).
 
-<img src="/static/var_predictions.png" alt="var predictions">
+![GARCH-ARX residual histogram and normal Q–Q plot](static/garcharx_std_residuals.png)
 
-|Figure 5: **VAR-type Models Out-of-Sample Prediction**. The expected value (blue line) and 95\% confidence interval (light blue shaded region) for the validation data set, using a two-year sliding window to predict the next 24-hour period under the two VAR-type models described. The observed log data (spot price) is shown as a black dashed line. |
-|:---:|
+**Figure 8.** Standardised GARCH-ARX residuals and the standard normal density (left), with a normal Q–Q plot (right).
 
-## GARCH
+## Conclusion
 
-The ARIMA- and VAR-type models assume that volatility is constant, but this is likely not the case. Spikes in energy prices are known to occur due to a variety of political or practical factors; by their definition, the spikes are outside of the expected range under normal conditions and violate the constant volatility assumption. Generalised autoregressive conditional heteroskedasticity (GARCH) models assume that the volatility is stochastic and dependent on a linear combination of the previous model errors and previous volatilities. A standard GARCH model assumes that the expected value of the time-series is constant. However, it can be extended by introducing methods to model the expected value. Several mean models exist, and here we implement the AR mean model and also its extension to allow for the exogenous variables. 
+For this month, the choice between sARIMAt and sARIMA depends on how heavily large misses are penalised. Their errors differ by less than 0.001 on both measures. The improvement over repeating yesterday's prices is much larger.
 
-### GARCH-ARX
-
-Continuing the notation from the discussion on sARIMA-type models, the GARCH-ARX model is
-
-$$
-\begin{aligned}
-    &\phi(L)Y_t =  \boldsymbol{b}^T\boldsymbol{x}_t + \epsilon_t, \\
-    \epsilon_t &\sim \text{Normal}\big( 0, \sigma_t^2 \big), \\
-    \sigma_t &= \alpha_0 + \sum_{i=1}^q \alpha_i\epsilon_{t-i} + \sum_{i=1}^p\beta_i\sigma_{t-i}, \\
-    \phi(L) &= 1 - \phi_1L^{1} - \phi_2L^{2} - \dots - \phi_{p^\prime}L^{p^\prime}. 
-\end{aligned}
-$$
-
-The GARCH-AR model can be retrieved by removing the additional exogenous variable component. 
-
-### Model Fitting
-
-The orders of the GARCH-AR models are chosen by fitting a range of models to the training dataset and choosing the parameter set which minimises the AIC. For the AR component, a range of orders are tested, which combine standard and seasonal lags, a seasonal lag of 24 is assumed. The forecasted values and confidence intervals for this model are shown in Figure 6. It can be seen here that the model volatility is dynamic, unlike the previous models discussed, as the confidence intervals are not uniform in size. This is particularly evident for the GARCH-ARX model, where following a spike in spot price, the confidence in the next day's spot-price descreaces and the confidence intervals widen.
-
-<img src="/static/garch_predictions.png" alt="GARCH predictions">
-
-|Figure 6: **GARCH-type Models Out-of-Sample Prediction**. The expected value (blue line) and 95\% confidence interval (light blue shaded region) for the validation data set, using a two-year sliding window to predict the next 24-hour period under the two VAR-type models described. The observed log data (spot price) is shown as a black dashed line. |
-|:---:|
-
-# Results
-
-## Model fit and predictive performance
-
-To choose the most appropriate model for energy spot-prices two aspects are considered: within-sample model fit and predictive power. To compare within-sample model fit, the log-likelihood is reported in conjunction with the AIC. The AIC measures model fit and complexity, favouring simpler models with fewer parameters. In addition, the mean absolute error (MAE) and root mean squared error (RMSE) between the fitted values (expected values) and observations are reported in Table 1. 
-
-It is clear from the AIC statistics that the sARIMA- and GARCH-type models are preferred over the sARIMAt and VAR, showing drastically lower AICs. The difference in their values is due to the increase in estimated model parameters, as seen in the maximised log-likelihood, $\hat{\ell}$, and AIC penalisation of complexity. Recall that the VAR models have a large number of parameters, requiring a $24\times 24$ coefficient matrix at each lag. Similarly, the sARIMAt fit independent sARIMA-type models to the hourly-specific data, approximately increasing the number of parameters by a factor of 24 compared to the sARIMA and sARIMAX models. The GARCH-ARX model results in the lowest AIC, suggesting that this model provides the best compromise between model complexity and fit. 
-
-The MAE and RMSE suggest that the sARIMA model provides the best fit to the data, and, interestingly, the same measures suggest that the sARIMAX model has one of the worst. The reduction in model fit after adding exogenous variables could be due to a number of causes. One assumption of the model is that the exogenous variables are uncorrelated to previous observations or errors, which may be violated here as weather is likely correlated with previous observations due to its inherent seasonality. The VAR-type models have the highest RMSE statistics but MAE statistics that are comparable to other models, suggesting that these models have more extreme errors.
-
-The low-AIC and reasonable model fit of the GARCH-type models suggest that the dynamic volatility is a better suited to the data when compared to constant volatility models. The higher MAE and RMSE for the GARCH-type models, compared to the sARIMA model, are likely due to its simpler mean-model, which is less able to model the complex seasonality of spot prices. 
-
-| Model        | sARIMA | sARIMAX | sARIMAt | sARIMAXt |   VAR   |   VARX  | GARCH-AR | GARCH-ARX | 
-|:-------------|:------:|:-------:|:-------:|:--------:|:-------:|:-------:|:--------:|:---------:|
-| $\hat{\ell}$ |  29800 |   24600 |    -620 |    -1810 |   45700 |   46700 |    33200 |     34300 |
-| AIC          | -59500 |  -49200 |    1480 |     3830 |    -108 |    -107 |   -66300 |    -68500 |
-| MAE          | 0.0776 |   0.143 |   0.125 |    0.127 |   0.129 |   0.126 |    0.105 |     0.101 |
-| RMSE         |  0.133 |   0.273 |   0.250 |    0.253 |   0.337 |   0.335 |    0.202 |     0.195 |
-
-Table 1: **Within-sample model fit**. The Akaike information criteria (AIC), mean absolute error (MAE) of the fitted to observed values, and the root mean square error (RMSE) of the fitted to observed values.
-
-The predictive power of the models tested is summarised in Table 2, where the out-of-sample MAE and RMSE statistics are given. From these statistics, the sARIMA and sARIMAt models provided the greatest predictive power with approximately the same errors. The VAR models diverge the most from their within-sample to out-of-sample model fit, possibly indicating over-fitting. This is likely caused by the large number of parameters, which is reflected in the high AIC statistics in Table 1. The GARCH-type models appear to have a relatively weak predictive power, compared to the sARIMA-type, which is likely due to their simpler mean-model.
-
-| Model | sARIMA | sARIMAX | sARIMAt | sARIMAXt |  VAR  |  VARX | GARCH-AR | GARCH-ARX | 
-|:------|:------:|:-------:|:-------:|:--------:|:-----:|:-----:|:--------:|:---------:|
-| MAE   |  0.136 |  0.159  |   0.135 |    0.149 | 0.181 | 0.197 |    0.177 |     0.175 |
-| RMSE  |  0.185 |  0.220  |   0.186 |    0.203 | 0.240 | 0.258 |    0.246 |     0.243 |
-
-Table 2: **Out-of-sample model fit**. The Akaike information criteria (AIC), mean absolute error (MAE) of the fitted to observed values, and the root mean square error (RMSE) of the fitted to observed values.
-
-## Model assumptions
-
-The models used above come with associated assumptions. Notably, the ARIMA- and VAR-type models assume that residuals are independently and identically distributed by a normal distribution with a constant variance. This assumption should be inspected to give a fuller picture of model fit. The standardised model residuals of the sARIMA model, which showed the lowest within-sample MAE and RMSE, are shown in Figure 6, as well as a QQ-plot of residuals. If volatility is constant, the distribution of the standardised residuals should strongly resemble that of the standard normal distribution, one with zero mean and unit variance, and the points on the QQ-plot should fall close to the diagonal line. This is not the case, the standardised residuals show fatter tails compared to what would be expected, as seen in the divergence from the diagonal line in the extremes. The violation of this assumption indicates that the resulting standard errors are likely wrong, impacting the trustworthiness of confidence intervals for parameter values, fitted values and predicted values. The same, non-constant variance issue appears for all sARIMA- and VAR-type models, although the output is omitted for brevity. 
-
-<img src="/static/sarima_std_residuals.png" alt="sARIMA residuals">
-
-|Figure 7: **Standardised Residuals of the sARIMA Model Show Non-Normality**. The standardised residuals after fitting the sARIMA model to the training dataset (lightblue histogram). The probability density function of the standard normal distribution. |
-|:---:|
-
-The GARCH-type models assume errors are independently normally distributed with a time-varying variance. The distribution of standardised residuals and QQ-plot can be seen in Figure 8. Residuals are much more in agreement with the modelling assumptions compared to the sARIMA model. However, still show slightly thicker tails than would be expected.  
-
-<img src="/static/garcharx_std_residuals.png" alt="GARCH residuals">
-
-|Figure 8: **Standardised Residuals of the GARCH-ARX Model Show Normality**. The expected value (blue line) and 95\% confidence interval (light blue shaded region) for the validation data set, using a two-year sliding window to predict the next 24-hour period under the two VAR-type models described. The observed log data (spot price) is shown as a black dashed line. |
-|:---:|
-
-# Conclusion
-
-From the range of statistical models tested, the sARIMA with no exogenous variables showed the lowest within- and out-of-sample errors, suggesting that this model captured the data the best. However, the data did not conform to one of the ARIMA modelling assumptions, namely, constant volatility. Although the model captured the trend in the data well, due to this failure, the model's predictive and confidence intervals should not be trusted. Accurately quantifying predictive confidence intervals may be of importance when considering risk management. Hence, despite their improved predictive accuracy, the sARIMA model may not of practical use in situations such as option pricing. The dynamic volatility of the GARCH-type models were well suited to the data and did not show strong violations of the modelling assumptions. However, the forecasts were less accurate than the sARIMA models, indicating that the inclusion of dynamic volatility is important for uncertainty quantification, but the simple AR mean-model used in GARCH-type models is not complex enough to capture the seasonal trends of the spot-prices. 
-
-The models may be further improved by the incorporation of other exogenous variables, which may be correlated to spot-price and, importantly, spot-price spikes. Variables such as weather predictions, which would strongly correlate to renewable energy production and thus the marginal spot-price, may be beneficial. 
-
-A key drawback to the models used here is that they all considered spot-prices within a price spike to be a part of the same model as those within a normal range, despite them showing very different characteristics. To continue this analysis, it would be interesting to use mixture models or regime-switching models, which are better equipped to handle these distinct states within the data. Another avenue to pursue would be to develop a more accurate mean-model in conjunction with a dynamic volatility seen in the GARCH-type models. Lastly, the data show irratic random behviour which statistical models, such as those seen here, would not be able to capture. Stochastic models are commonly used in finance and could be use here.
-
-
+The results cover one month, and several optimisation runs raised convergence warnings. A stronger comparison would repeat the exercise across seasons, estimate imputation models on training data alone and pass the regressors explicitly to the hour-specific sARIMAX fits.
